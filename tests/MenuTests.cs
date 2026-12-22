@@ -141,6 +141,33 @@ namespace MouseBattery
                 for (clock.Restart(); clock.ElapsedMilliseconds < 5000; System.Threading.Thread.Sleep(10)) Application.DoEvents();
                 Is(Field(app, "rechecks"), 0, "both rechecks done");
                 read(58, false);
+                // Every picture in the Icon style menu is what the taskbar shows once it is picked.
+                MethodInfo open = typeof(ToolStripDropDownItem).GetMethod("OnDropDownShow", BindingFlags.NonPublic | BindingFlags.Instance);
+                foreach (var state in new[] { new Reading { Percent = 58 }, new Reading { Percent = 5 }, new Reading { Percent = 58, Charging = true } })
+                {
+                    read(state.Percent, state.Charging);
+                    open.Invoke(Item(menu.Items, "Icon style"), new object[] { EventArgs.Empty });
+                    bool same = true;
+                    foreach (Shape s in Shape.All)
+                    {
+                        Item(style, s.Name).PerformClick();
+                        using (Bitmap b = ((NotifyIcon)Field(app, "tray")).Icon.ToBitmap())
+                        {
+                            var m = (Bitmap)Item(style, s.Name).Image;
+                            same &= m.Size == b.Size;
+                            for (int y = 0; same && y < b.Height; y++)
+                                for (int x = 0; x < b.Width; x++)
+                                {
+                                    Color p = m.GetPixel(x, y), q = b.GetPixel(x, y); // Windows keeps icon colours multiplied by their opacity
+                                    same &= p.A == q.A && Math.Abs(p.R * p.A / 255 - q.R) <= 1 && Math.Abs(p.G * p.A / 255 - q.G) <= 1 && Math.Abs(p.B * p.A / 255 - q.B) <= 1;
+                                }
+                        }
+                    }
+                    Is(same, true, "menu pictures match the taskbar at " + state.Percent + "%" + (state.Charging ? " charging" : ""));
+                }
+                Item(style, "Match my mouse").PerformClick();
+                if (args.Length > 0) Save(Item(menu.Items, "Icon style").DropDown, args[0] + "\\styles.png");
+                read(58, false);
                 Is(((Timer)Field(app, "poll")).Interval, 120000, "back to checking every 2 minutes");
 
                 bool ended = false;

@@ -175,9 +175,11 @@ namespace MouseBattery
             iconHandle = h;
         }
 
+        bool IsLow { get { return last.Percent > 0 && !last.Charging && last.Percent <= (lowAt > 0 ? lowAt : 10); } }
+
         void Render()
         {
-            bool low = last.Percent > 0 && !last.Charging && last.Percent <= (lowAt > 0 ? lowAt : 10);
+            bool low = IsLow;
             DrawIcon(low);
             poll.Interval = last.Charging && last.State == MouseState.Ok ? ChargingPollMs : PollMs;
 
@@ -311,8 +313,8 @@ namespace MouseBattery
             ToolStripMenuItem item = AddChoice(parent, text, delegate { return !showNumber && shapeName == name; }, delegate { SetStyle(name, false); });
             parent.DropDownOpening += delegate
             {
-                Image old = item.Image; // redrawn each time, since the theme or the mouse may have changed
-                item.Image = Glyph.Mouse(Shape.Pick(name, last.Name), theme, new Reading { State = MouseState.Ok, Percent = 50 }, (int)(24 * scale), false);
+                Image old = item.Image; // redrawn each time: exactly what the taskbar would show right now
+                item.Image = Glyph.Mouse(Shape.Pick(name, last.Name), theme, last, SystemInformation.SmallIconSize.Width, IsLow);
                 if (old != null) old.Dispose();
             };
         }
