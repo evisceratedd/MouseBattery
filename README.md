@@ -28,7 +28,7 @@ The shapes are traced from top-down product photos. To add a mouse, add its outl
 
 ## Supported mice
 
-There is no standard way to ask a USB mouse for its battery level, so each brand needs its own code. Only the **Razer Viper V3 Pro** has been tested with this app. The rest follows protocols that other open-source projects worked out, and needs people with those mice to confirm it.
+
 
 | Brand | Mice |
 | --- | --- |
