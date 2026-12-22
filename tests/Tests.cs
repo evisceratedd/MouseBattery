@@ -24,6 +24,22 @@ namespace MouseBattery
 
         static byte[] Frame(int length, params byte[] start) { Array.Resize(ref start, length); return start; }
 
+        static DateTime now;
+
+        static Reading R(int percent, bool charging, int hz) { return new Reading { State = MouseState.Ok, Name = "Razer Viper V3 Pro", Percent = percent, Charging = charging, Hz = hz }; }
+
+        static string See(Estimator e, int minutes, int percent, bool charging, int hz)
+        {
+            now = now.AddMinutes(minutes);
+            e.Update(now, R(percent, charging, hz), true);
+            return e.Describe(R(percent, charging, hz));
+        }
+
+        static void Use(Estimator e, int minutes, int from, int to)
+        {
+            for (int m = 2; m <= minutes; m += 2) See(e, 2, m < minutes ? from : to, false, 1000);
+        }
+
         static string Ask(int vendor, int product, params byte[] reply)
         {
             foreach (Family f in Brands.All) if (f.Covers(vendor, product)) return Say(f.Questions[f.Questions.Length > 1 && vendor == 0x03F0 ? 1 : 0].Parse(Frame(65, reply)));
@@ -111,21 +127,46 @@ namespace MouseBattery
             byte[] bad = Answer(2, 9); bad[10] = 10;
             Is(RazerProtocol.Parse(bad, 0x1F, 0x80, out v), RazerProtocol.Reply.NotOurs, "corrupt reply");
 
-            var t = new DateTime(2026, 1, 1);
-            var e = new Estimator();
-            e.Update(t, 80, false);
-            Is(e.Left(t.AddHours(5), 79), null, "no guess from 1%");
-            e.Update(t.AddHours(10), 70, false);
-            Is(e.Left(t.AddHours(10), 70), TimeSpan.FromHours(70), "1% per hour");
-            e.Update(t.AddHours(11), 90, true);
-            Is(e.Left(t.AddHours(11), 90), null, "charging restarts the estimate");
-            Is(Estimator.Describe(TimeSpan.FromHours(70)), "About 3 days left", "days");
-            Is(Estimator.Describe(TimeSpan.FromMinutes(20)), "About 1 hour left", "one hour");
+            Is(RazerProtocol.ToHz(8), 1000, "1000 Hz");
+            Is(RazerProtocol.ToHz(1), 8000, "8000 Hz");
+            Is(RazerProtocol.ToHz(3), 0, "nonsense polling rate");
+            Is(RazerProtocol.Request(0x1F, RazerProtocol.PollingRate)[7], (byte)0, "polling rate is another command class");
 
-            e.Update(t.AddHours(12), 95, true);
-            Is(e.Left(t.AddHours(12), 95), TimeSpan.FromHours(1), "time to full");
-            e.Update(t.AddHours(13), 94, false);
-            Is(e.Left(t.AddHours(13), 94), null, "unplugging restarts the estimate");
+            now = new DateTime(2026, 1, 1);
+            var e = new Estimator();
+            Is(See(e, 0, 57, false, 1000), "About 54 hours of use left", "estimate from the first reading");
+            Is(See(e, 0, 57, false, 8000), "About 10 hours of use left", "8000 Hz drains faster");
+            See(e, 0, 80, false, 1000);
+            for (int p = 80; p > 40; p--) Use(e, 30, p, p - 1); // really 2% per hour
+            Is(Math.Abs(e.Drain.HoursPerPercent - 0.5) < 0.05, true, "within 10% after one cycle, from a guess that was twice too high");
+            for (int cycle = 0; cycle < 3; cycle++)
+            {
+                now = now.AddHours(14);
+                See(e, 0, 100, false, 1000);
+                for (int p = 100; p > 40; p--) Use(e, 30, p, p - 1);
+            }
+            Is(See(e, 0, 40, false, 1000), "About 20 hours of use left", "learns the real pace");
+            now = now.AddHours(14);
+            Is(See(e, 0, 40, false, 1000), "About 20 hours of use left", "a night off changes nothing");
+            now = now.AddHours(14);
+            Is(See(e, 0, 34, false, 1000), "About 17 hours of use left", "drained elsewhere: pace kept");
+            for (int i = 0; i < 100; i++) { now = now.AddMinutes(2); e.Update(now, R(34, false, 1000), false); }
+            Is(See(e, 0, 34, false, 0), "About 17 hours of use left", "idle time and a missing polling rate change nothing");
+
+            Is(See(e, 1, 34, true, 0), "Full in about 1 h 20 min", "charge estimate at once");
+            for (int p = 34; p < 80; p++) See(e, 2, p + 1, true, 0); // really 2 min per 1%
+            Is(See(e, 0, 80, true, 0), "Full in about 40 min", "learns the charging pace");
+            Is(See(e, 0, 100, true, 0), null, "full");
+            Is(See(e, 1, 100, false, 1000), "About 50 hours of use left", "pace survives a charge");
+
+            var again = new Pace(5);
+            again.Load(e.Drain.Save());
+            Is(again.HoursPerPercent, e.Drain.HoursPerPercent, "pace survives a restart");
+            foreach (string junk in new[] { null, "", "x y", "NaN 3", "-1 3", "1 0" }) again.Load(junk);
+            Is(again.HoursPerPercent, e.Drain.HoursPerPercent, "junk settings ignored");
+
+            Is(Estimator.DescribeUse(0.3), "Under 1 hour of use left", "nearly empty");
+            Is(Estimator.DescribeUse(1.2), "About 1 hour of use left", "one hour");
             Is(Estimator.DescribeCharge(TimeSpan.FromMinutes(33)), "Full in about 35 min", "charge minutes");
             Is(Estimator.DescribeCharge(TimeSpan.FromMinutes(76)), "Full in about 1 h 15 min", "charge hours");
 
@@ -141,10 +182,6 @@ namespace MouseBattery
             Is(Shape.Pick("Razer Basilisk", "").Name, "Razer Basilisk V4/V3 Pro", "setting saved by an older version");
 
             Brand();
-
-            Is(TrayApp.NextFill(58, 58), 62, "charging fill rises");
-            Is(TrayApp.NextFill(98, 58), 100, "charging fill stops at full");
-            Is(TrayApp.NextFill(100, 58), 58, "charging fill returns to the real level");
 
             foreach (Shape s in Shape.All)
                 foreach (int size in new[] { 16, 20, 24, 32 })

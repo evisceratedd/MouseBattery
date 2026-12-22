@@ -9,7 +9,7 @@ using System.Windows.Forms;
 [assembly: AssemblyProduct("Mouse Battery")]
 [assembly: AssemblyDescription("Shows your mouse's battery on the taskbar")]
 [assembly: AssemblyCopyright("MIT License")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace MouseBattery
 {

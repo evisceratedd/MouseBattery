@@ -81,15 +81,6 @@ namespace MouseBattery
             base.WndProc(ref m);
         }
 
-        /// <summary>Moves the level in the mouse picture; the number and bar keep showing the real one.</summary>
-        public void Animate(int fill)
-        {
-            Fill = fill;
-            if (Visible) Invalidate(new Rectangle(ClientSize.Width - Px(18 + 90), Px(13), Px(108), Px(72)));
-        }
-
-        int Fill;
-
         public string Status
         {
             get
@@ -121,7 +112,7 @@ namespace MouseBattery
             int after = pad + TextRenderer.MeasureText(g, percent, big, Size.Empty, TextFormatFlags.NoPadding).Width + Px(10);
             Put(g, percent, big, Theme.Text, Rectangle.FromLTRB(pad, Px(38), after, Px(88)), false);
             Put(g, Status, small, Reading.Charging || Low ? level : Theme.Muted, Rectangle.FromLTRB(after, Px(58), right - Px(84), Px(80)), false);
-            using (Bitmap mouse = Glyph.Mouse(Shape, Theme, Fill > 0 ? Reading.At(Fill) : Reading, Px(72), Low))
+            using (Bitmap mouse = Glyph.Mouse(Shape, Theme, Reading, Px(72), Low))
             {
                 // Right-aligned by the mouse itself, not the empty space around it.
                 int bolt = Reading.Charging ? Px(20 + 5) : 0, side = (mouse.Width - Glyph.MouseWidth(Shape, mouse.Width)) / 2;

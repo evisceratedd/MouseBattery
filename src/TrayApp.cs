@@ -12,7 +12,6 @@ namespace MouseBattery
     sealed class TrayApp : ApplicationContext
     {
         const int PollMs = 2 * 60 * 1000, ChargingPollMs = 10 * 1000; // charging can end without a device change
-        const int StepMs = 80, FullMs = 500, RestMs = 3000; // charging animation
 
         readonly NotifyIcon tray = new NotifyIcon();
         readonly MouseReader reader = new MouseReader();
@@ -22,17 +21,16 @@ namespace MouseBattery
         readonly Timer settle = new Timer();
         readonly Timer pin = new Timer { Interval = 2000 };
         readonly Timer watch = new Timer { Interval = 300 };
-        readonly Timer charge = new Timer();
         readonly float scale;
         readonly Flyout flyout;
         ContextMenuStrip menu;
 
         Theme theme = Theme.Current();
         Reading last = new Reading { State = MouseState.NotFound };
-        DateTime updated, opened;
+        DateTime updated, opened, saved;
         bool wasInFront;
         IntPtr iconHandle;
-        int fill, unsure; // unsure: readings still to come after a cable or device change
+        int rechecks; // readings still to come after a cable or device change
         bool reading, readAgain;
         int lowAt = Settings.GetInt("LowAlert", 20);
         bool chargedAlert = Settings.GetInt("ChargedAlert", 1) != 0;
@@ -56,8 +54,7 @@ namespace MouseBattery
                 if (e.Button == MouseButtons.Right) OpenMenu();
             };
             poll.Tick += delegate { Refresh(); };
-            settle.Tick += delegate { unsure--; settle.Interval = 2500; settle.Enabled = unsure > 0; Refresh(); };
-            charge.Tick += delegate { StepCharge(); };
+            settle.Tick += delegate { rechecks--; settle.Interval = 2500; settle.Enabled = rechecks > 0; Refresh(); };
             watch.Tick += delegate { ClosePopupsIfLeft(); };
             pin.Tick += delegate { pin.Stop(); PinOnFirstRun(); };
             SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
@@ -124,21 +121,13 @@ namespace MouseBattery
 
         // ---- Reading ----
 
-        /// <summary>
-        /// Something was plugged in or out. The level stays still until two readings have been taken, because
-        /// the mouse may not notice at once that its cable has gone.
-        /// </summary>
+        /// <summary>Something was plugged in or out. Reads twice, because the mouse may not notice at once.</summary>
         void Recheck()
         {
-            unsure = 2;
+            rechecks = 2;
             settle.Stop();
             settle.Interval = 1500;
             settle.Start();
-            if (!charge.Enabled) return;
-            charge.Stop();
-            fill = last.Percent;
-            if (!showNumber) DrawIcon(false);
-            flyout.Animate(fill);
         }
 
         void Refresh()
@@ -163,7 +152,7 @@ namespace MouseBattery
             if (r.State == MouseState.Ok)
             {
                 updated = DateTime.UtcNow;
-                estimator.Update(updated, r.Percent, r.Charging);
+                estimator.Update(updated, r, Native.IdleTime < TimeSpan.FromMinutes(5));
                 SaveHistory(r);
                 Alert a = alerts.Check(r.Percent, r.Charging, lowAt);
                 if (a == Alert.Low) tray.ShowBalloonTip(5000, "Mouse battery low", r.Name + " is at " + r.Percent + "%. Time to charge it.", ToolTipIcon.None);
@@ -180,71 +169,52 @@ namespace MouseBattery
 
         void DrawIcon(bool low)
         {
-            IntPtr h = Glyph.TrayIcon(theme, last.At(fill), SystemInformation.SmallIconSize.Width, Shape.Pick(shapeName, last.Name), showNumber, low);
+            IntPtr h = Glyph.TrayIcon(theme, last, SystemInformation.SmallIconSize.Width, Shape.Pick(shapeName, last.Name), showNumber, low);
             tray.Icon = Icon.FromHandle(h);
             if (iconHandle != IntPtr.Zero) Native.DestroyIcon(iconHandle);
             iconHandle = h;
         }
 
-        /// <summary>While charging, the level rises from where it really is to full, then rests at the real level again.</summary>
-        void StepCharge()
-        {
-            fill = NextFill(fill, last.Percent);
-            charge.Interval = fill == last.Percent ? RestMs : fill == 100 ? FullMs : StepMs;
-            if (!showNumber) DrawIcon(false);
-            flyout.Animate(fill);
-        }
-
-        public static int NextFill(int fill, int percent) { return fill >= 100 ? percent : Math.Min(100, fill + 4); }
-
         void Render()
         {
             bool low = last.Percent > 0 && !last.Charging && last.Percent <= (lowAt > 0 ? lowAt : 10);
-            fill = last.Percent;
             DrawIcon(low);
-            charge.Interval = RestMs;
-            bool charging = last.Charging && last.State == MouseState.Ok;
-            charge.Enabled = charging && unsure == 0 && last.Percent < 100 && Native.Animations;
-            poll.Interval = charging ? ChargingPollMs : PollMs;
-            flyout.Animate(fill);
+            poll.Interval = last.Charging && last.State == MouseState.Ok ? ChargingPollMs : PollMs;
 
-            TimeSpan? left = last.State == MouseState.Ok ? estimator.Left(DateTime.UtcNow, last.Percent) : null;
+            string left = last.State == MouseState.Ok ? estimator.Describe(last) : null;
             flyout.Theme = theme;
             flyout.Reading = last;
             flyout.Low = low;
             flyout.Shape = Shape.Pick(shapeName, last.Name);
             flyout.Updated = updated;
-            flyout.Detail = left.HasValue ? (last.Charging ? Estimator.DescribeCharge(left.Value) : Estimator.Describe(left.Value))
-                : last.State != MouseState.Ok ? "" : !last.Charging ? "Estimating time left"
-                : last.Percent >= 100 ? "Fully charged" : "Estimating time to full";
+            flyout.Detail = left ?? (last.State == MouseState.Ok ? "Fully charged" : "");
             flyout.Invalidate();
 
             string tip = last.Name ?? "No wireless mouse found";
             if (last.Percent > 0) tip += ": " + last.Percent + "%";
             if (last.Name != null && last.State != MouseState.Ok || last.Charging) tip += " (" + flyout.Status.ToLowerInvariant() + ")";
-            if (left.HasValue) tip += "\n" + flyout.Detail;
+            if (left != null) tip += "\n" + left;
             tray.Text = tip.Length > 63 ? tip.Substring(0, 62) + "…" : tip;
         }
 
         void LoadHistory()
         {
-            long ticks;
-            if (long.TryParse(Settings.Get("Since") as string, out ticks) && ticks > 0 && ticks <= DateTime.UtcNow.Ticks)
-            {
-                estimator.Since = new DateTime(ticks, DateTimeKind.Utc);
-                estimator.From = Settings.GetInt("From", 0);
-                estimator.Charging = Settings.GetInt("FromCharging", 0) != 0;
-            }
             last.Percent = Settings.GetInt("LastPercent", 0);
             last.Name = Settings.Get("LastName") as string;
+            estimator.Name = last.Name;
+            estimator.Hz = Settings.GetInt("Hz", 0);
+            estimator.Drain = new Pace(Estimator.TypicalHours(last.Name, estimator.Hz) / 100);
+            estimator.Drain.Load(Settings.Get("Drain") as string);
+            estimator.Charge.Load(Settings.Get("Charge") as string);
         }
 
         void SaveHistory(Reading r)
         {
-            if (r.Percent == last.Percent && r.Name == last.Name && estimator.Since != updated) return;
-            Settings.Set("Since", estimator.Since.Ticks.ToString());
-            Settings.Set("From", estimator.From);
-            Settings.Set("FromCharging", estimator.Charging ? 1 : 0);
+            if (r.Percent == last.Percent && r.Name == last.Name && updated - saved < TimeSpan.FromMinutes(10)) return;
+            saved = updated;
+            Settings.Set("Hz", estimator.Hz);
+            Settings.Set("Drain", estimator.Drain.Save());
+            Settings.Set("Charge", estimator.Charge.Save());
             Settings.Set("LastPercent", r.Percent);
             Settings.Set("LastName", r.Name);
         }
@@ -342,14 +312,14 @@ namespace MouseBattery
             parent.DropDownOpening += delegate
             {
                 Image old = item.Image; // redrawn each time, since the theme or the mouse may have changed
-                item.Image = Glyph.Mouse(Shape.Pick(name, last.Name), theme, new Reading { State = MouseState.Ok, Percent = 50 }, (int)(16 * scale), false);
+                item.Image = Glyph.Mouse(Shape.Pick(name, last.Name), theme, new Reading { State = MouseState.Ok, Percent = 50 }, (int)(24 * scale), false);
                 if (old != null) old.Dispose();
             };
         }
 
         ToolStripMenuItem AddChoice(ToolStripMenuItem parent, string text, Func<bool> selected, EventHandler click)
         {
-            var item = new ToolStripMenuItem(text);
+            var item = new ToolStripMenuItem(text) { ImageScaling = ToolStripItemImageScaling.None };
             item.Click += click;
             Pad(item);
             parent.DropDownItems.Add(item);
@@ -384,7 +354,6 @@ namespace MouseBattery
         {
             SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
             SystemEvents.PowerModeChanged -= OnPowerChanged;
-            charge.Stop();
             tray.Visible = false; // otherwise a ghost icon lingers
             tray.Dispose();
             menu.Dispose();

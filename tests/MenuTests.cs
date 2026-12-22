@@ -98,46 +98,50 @@ namespace MouseBattery
                     ((Flyout)Field(app, "flyout")).Detail = "Full in about 35 min";
                     Save((Control)Field(app, "flyout"), args[0] + "\\panel2.png");
                 }
-                // Charging moves the icon; a full or sleeping mouse stays still.
+                // The level shows the real charge, whatever happens around it.
                 ((Timer)Field(app, "poll")).Stop();
                 MethodInfo apply = typeof(TrayApp).GetMethod("Apply", BindingFlags.NonPublic | BindingFlags.Instance);
-                var motion = (Timer)Field(app, "charge");
-                apply.Invoke(app, new object[] { new Reading { State = MouseState.Ok, Percent = 58, Charging = true, Name = "Razer Viper V3 Pro" } });
-                Is(motion.Enabled, Native.Animations, "charging animation runs");
-                int highest = 0;
-                TimeSpan cpu = Process.GetCurrentProcess().TotalProcessorTime;
-                bool returned = false;
-                for (clock.Restart(); clock.ElapsedMilliseconds < 8500; System.Threading.Thread.Sleep(10))
+                Action<int, bool> read = delegate(int percent, bool charging) { apply.Invoke(app, new object[] { new Reading { State = MouseState.Ok, Percent = percent, Charging = charging, Name = "Razer Viper V3 Pro" } }); };
+                Func<int> top = delegate // first green row of the taskbar icon
                 {
-                    Application.DoEvents();
-                    int fill = (int)Field(app, "fill");
-                    highest = Math.Max(highest, fill);
-                    returned |= highest == 100 && fill == 58;
-                }
-                Is(returned, Native.Animations, "fill rises to full and returns to 58%");
-                Is(((Reading)Field(app, "last")).Percent, 58, "real level untouched");
-                Console.WriteLine("animation: " + Math.Round((Process.GetCurrentProcess().TotalProcessorTime - cpu).TotalMilliseconds / 85, 1) + "% of one core");
-
-                // Pulling the cable mid-rise stops it at once, even if the mouse still claims to be charging.
-                for (clock.Restart(); (int)Field(app, "fill") <= 58 && clock.ElapsedMilliseconds < 5000; System.Threading.Thread.Sleep(10)) Application.DoEvents();
-                Is((int)Field(app, "fill") > 58, Native.Animations, "rising before the cable is pulled");
-                SendMessage(((Control)Field(app, "flyout")).Handle, 0x0219, new IntPtr(7), IntPtr.Zero);
-                Is(motion.Enabled + " " + Field(app, "fill"), "False 58", "unplugging stops the rise");
-                apply.Invoke(app, new object[] { new Reading { State = MouseState.Ok, Percent = 58, Charging = true, Name = "Razer Viper V3 Pro" } });
-                Is(motion.Enabled, false, "late charging report ignored");
+                    using (Bitmap b = ((NotifyIcon)Field(app, "tray")).Icon.ToBitmap())
+                        for (int y = 0; y < b.Height; y++) { Color c = b.GetPixel(b.Width * 7 / 16, y); if (c.A > 128 && c.G > c.R + 40) return b.Height - y; }
+                    return 0;
+                };
+                read(58, true);
+                int level = top();
+                Is(level > 5 && level < 12, true, "level at 58% while charging is " + level + " rows");
                 Is(((Timer)Field(app, "poll")).Interval, 10000, "checks often while charging");
+                // Clicking the icon opens the panel; do it off screen and watch for longer than the old animation took.
+                ((Timer)Field(app, "watch")).Stop();
+                ((Timer)Field(app, "poll")).Stop();
+                var panel = (Flyout)Field(app, "flyout");
+                panel.Location = new Point(-3000, -3000);
+                panel.Show();
+                string shown = null;
+                bool still = true;
+                for (clock.Restart(); clock.ElapsedMilliseconds < 5000; System.Threading.Thread.Sleep(20)) { Application.DoEvents(); 
+                    using (var b = new Bitmap(panel.Width, 88)) using (var m = new System.IO.MemoryStream()) // all but the "updated" line
+                    {
+                        panel.DrawToBitmap(b, new Rectangle(Point.Empty, panel.Size));
+                        b.Save(m, ImageFormat.Bmp);
+                        string now = Convert.ToBase64String(m.ToArray());
+                        still &= (shown == null || shown == now) && top() == level;
+                        shown = now;
+                    }
+                }
+                Is(still, true, "panel and icon hold still at 58% while open");
+                panel.Hide();
+                int before = 0;
+                bool rises = true;
+                for (int p = 1; p <= 100; p++) { read(p, true); int now = top(); rises &= now >= before && now - before <= 4; before = now; }
+                Is(rises, true, "level only creeps up as the charge does");
+                SendMessage(panel.Handle, 0x0219, new IntPtr(7), IntPtr.Zero);
+                Is(Field(app, "rechecks"), 2, "rechecks after a cable change");
                 for (clock.Restart(); clock.ElapsedMilliseconds < 5000; System.Threading.Thread.Sleep(10)) Application.DoEvents();
-                Is(Field(app, "unsure"), 0, "both rechecks done");
-                apply.Invoke(app, new object[] { new Reading { State = MouseState.Ok, Percent = 58, Charging = false, Name = "Razer Viper V3 Pro" } });
-                Is(motion.Enabled + " " + Field(app, "fill"), "False 58", "still when not charging");
+                Is(Field(app, "rechecks"), 0, "both rechecks done");
+                read(58, false);
                 Is(((Timer)Field(app, "poll")).Interval, 120000, "back to checking every 2 minutes");
-                apply.Invoke(app, new object[] { new Reading { State = MouseState.Ok, Percent = 58, Charging = true, Name = "Razer Viper V3 Pro" } });
-                Is(motion.Enabled, Native.Animations, "plugged in again, it rises");
-
-                apply.Invoke(app, new object[] { new Reading { State = MouseState.Ok, Percent = 100, Charging = true, Name = "Razer Viper V3 Pro" } });
-                Is(motion.Enabled, false, "still when full");
-                apply.Invoke(app, new object[] { new Reading { State = MouseState.Asleep, Charging = false, Name = "Razer Viper V3 Pro" } });
-                Is(motion.Enabled, false, "still when asleep");
 
                 bool ended = false;
                 app.ThreadExit += delegate { ended = true; };

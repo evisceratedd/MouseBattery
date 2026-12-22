@@ -78,74 +78,118 @@ namespace MouseBattery
         /// </summary>
         public static Bitmap Mouse(Shape shape, Theme theme, Reading r, int size, bool low)
         {
-            float s = size / 16f;
-            int line = Math.Max(1, (int)Math.Round(size < 40 ? s : s * 0.6f));
-            int w = MouseWidth(shape, size), left = (size - w) / 2;
-            bool tray = size < 40;
-            if (r.Charging && tray) left = Math.Max(0, size * 3 / 4 - w); // room for the bolt
-            float unit = w / shape.Width;
             Color level = Level(theme, r, low), ink = r.Charging ? theme.Text : level;
+            return size < 40 ? Small(shape, r, size, level, ink) : Large(shape, r, size, level, ink);
+        }
 
+        /// <summary>For the panel: smooth curves.</summary>
+        static Bitmap Large(Shape shape, Reading r, int size, Color level, Color ink)
+        {
+            float s = size / 16f;
+            int line = Math.Max(1, (int)Math.Round(s * 0.6f)), w = MouseWidth(shape, size);
             using (var big = new Bitmap(size * Super, size * Super))
             {
                 using (Graphics g = Graphics.FromImage(big))
-                using (var toPixels = new Matrix(unit * Super, 0, 0, s * Super, left * Super, 0))
+                using (var toPixels = new Matrix(w / shape.Width * Super, 0, 0, s * Super, (size - w) / 2 * Super, 0))
                 using (GraphicsPath body = shape.Path())
-                using (GraphicsPath marks = ScrollWheel(shape, size, unit))
-                using (GraphicsPath bolt = Bolt(size * Super))
+                using (GraphicsPath wheel = Capsule(shape.Wheel))
                 using (var brush = new SolidBrush(level))
                 using (var inkBrush = new SolidBrush(ink))
-                // Half the pen falls outside the clip. Curves cover pixels only partly, so they need a little extra in the tray.
-                using (var pen = new Pen(ink, 2 * line * Super * (size < 40 ? 1.3f : 1)))
+                using (var pen = new Pen(ink, 2 * line * Super)) // half of it falls outside the clip
                 {
                     g.PixelOffsetMode = PixelOffsetMode.Half;
                     body.Transform(toPixels);
-                    marks.Transform(toPixels);
-
-                    int top = size;
-                    if (r.Percent > 0)
-                    {
-                        int room = size - 2 * line;
-                        top = size - line - Math.Max(1, (int)Math.Round(room * r.Percent / 100f));
-                        // Don't let the fill just touch the wheel, or they merge into one blob.
-                        int wheelEnd = size < 40 ? (int)Math.Round(Math.Max(shape.Wheel.Y, 2.6f) * s) + (int)Math.Round(3 * s) : (int)Math.Round(shape.Wheel.Bottom * s);
-                        if (top >= wheelEnd && top < wheelEnd + line) top = wheelEnd + line;
-                    }
+                    wheel.Transform(toPixels);
+                    int top = FillTop(r.Percent, size, line, (int)Math.Round(shape.Wheel.Bottom * s));
                     var empty = new Rectangle(0, 0, size * Super, top * Super);
                     var full = Rectangle.FromLTRB(0, top * Super, size * Super, size * Super);
 
                     g.SetClip(body);
                     g.FillRectangle(brush, full);
                     g.SetClip(empty, CombineMode.Intersect);
-                    g.FillPath(inkBrush, marks);
+                    g.FillPath(inkBrush, wheel);
                     g.SetClip(body);
                     g.SetClip(full, CombineMode.Intersect);
                     g.CompositingMode = CompositingMode.SourceCopy;
-                    g.FillPath(Brushes.Transparent, marks);
+                    g.FillPath(Brushes.Transparent, wheel);
                     g.CompositingMode = CompositingMode.SourceOver;
                     g.SetClip(body);
                     g.DrawPath(pen, body);
-                    g.ResetClip();
-                    if (r.Charging && tray) g.FillPath(brush, bolt);
                 }
                 return Shrink(big, size, r.State == MouseState.Ok ? 1 : Dimmed);
             }
         }
 
-        static GraphicsPath ScrollWheel(Shape shape, int size, float unit)
+        /// <summary>For the tray and menu: whole pixels, because at this size smooth edges are just grey blur.</summary>
+        static Bitmap Small(Shape shape, Reading r, int size, Color level, Color ink)
         {
-            var p = new GraphicsPath(FillMode.Winding);
-            RectangleF wheel = shape.Wheel;
-            if (size < 40)
+            float s = size / 16f, over = 0.5f * s; // stretched a little, or the rounded ends fade out and it looks short
+            int line = Math.Max(1, (int)Math.Round(s)), w = MouseWidth(shape, size);
+            int left = r.Charging ? Math.Max(0, size * 3 / 4 - w) : (size - w) / 2; // room for the bolt
+            float unit = w / shape.Width;
+            float opacity = r.State == MouseState.Ok ? 1 : Dimmed;
+            float[,] body, bolt;
+            using (GraphicsPath p = shape.Path())
+            using (var toPixels = new Matrix(unit * Super, 0, 0, (size + 2 * over) / 16 * Super, left * Super, -over * Super))
             {
-                // A true-to-size wheel would be a blur in the tray.
-                float s = size / 16f, middle = (float)Math.Round((wheel.X + wheel.Width / 2) * unit);
-                float half = Math.Max(1, (float)Math.Round(s)), top = (float)Math.Round(Math.Max(wheel.Y, 2.6f) * s);
-                p.AddRectangle(new RectangleF((middle - half) / unit, top / s, 2 * half / unit, (float)Math.Round(3 * s) / s));
-                return p;
+                p.Transform(toPixels);
+                body = Coverage(p, size);
             }
-            p.AddPath(Capsule(wheel), false);
-            return p;
+            using (GraphicsPath p = Bolt(size * Super)) bolt = Coverage(p, size);
+
+            // A true-to-size wheel would be a blur.
+            int middle = left + (int)Math.Round((shape.Wheel.X + shape.Wheel.Width / 2) * unit), half = 1; // 2 pixels wide at every small size
+            int wheelTop = (int)Math.Round(Math.Max(shape.Wheel.Y, 2.6f) * s) + line - 1, wheelEnd = wheelTop + (int)Math.Round(3 * s);
+            int top = FillTop(r.Percent, size, line, wheelEnd);
+
+            var result = new Bitmap(size, size);
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    if (r.Charging && bolt[x, y] > 0) { result.SetPixel(x, y, Fade(level, bolt[x, y] * opacity)); continue; }
+                    if (!Solid(body, x, y))
+                    {
+                        // Only corners are softened (here and below); along a straight side it would be a grey line.
+                        bool corner = (Solid(body, x - 1, y) || Solid(body, x + 1, y)) && (Solid(body, x, y - 1) || Solid(body, x, y + 1));
+                        if (corner && body[x, y] > 0.15f) result.SetPixel(x, y, Fade(ink, body[x, y] * opacity));
+                        continue;
+                    }
+                    bool edge = false;
+                    for (int i = 1; i <= line; i++) edge |= !Solid(body, x - i, y) || !Solid(body, x + i, y) || !Solid(body, x, y - i) || !Solid(body, x, y + i);
+                    bool wheel = x >= middle - half && x < middle + half && y >= wheelTop && y < wheelEnd, filled = y >= top;
+                    bool tip = (!Solid(body, x - 1, y) || !Solid(body, x + 1, y)) && (!Solid(body, x, y - 1) || !Solid(body, x, y + 1));
+                    if (edge) result.SetPixel(x, y, Fade(ink, (tip ? body[x, y] : 1) * opacity));
+                    else if (wheel != filled) result.SetPixel(x, y, Fade(filled ? level : ink, opacity));
+                }
+            return result;
+        }
+
+        static bool Solid(float[,] body, int x, int y)
+        {
+            return x >= 0 && y >= 0 && x < body.GetLength(0) && y < body.GetLength(1) && body[x, y] >= 0.5f;
+        }
+
+        static Color Fade(Color c, float opacity) { return Color.FromArgb((int)(255 * Math.Min(1, opacity)), c); }
+
+        /// <summary>How much of each pixel the path covers, 0 to 1.</summary>
+        static float[,] Coverage(GraphicsPath path, int size)
+        {
+            var c = new float[size, size];
+            using (var big = new Bitmap(size * Super, size * Super))
+            {
+                using (Graphics g = Graphics.FromImage(big)) { g.PixelOffsetMode = PixelOffsetMode.Half; g.FillPath(Brushes.White, path); }
+                using (Bitmap b = Shrink(big, size, 1))
+                    for (int y = 0; y < size; y++) for (int x = 0; x < size; x++) c[x, y] = b.GetPixel(x, y).A / 255f;
+            }
+            return c;
+        }
+
+        /// <summary>The first filled row. It never just touches the wheel, or they merge into one blob.</summary>
+        static int FillTop(int percent, int size, int line, int wheelEnd)
+        {
+            if (percent <= 0) return size;
+            int top = size - line - Math.Max(1, (int)Math.Round((size - 2 * line) * percent / 100f));
+            return top >= wheelEnd && top < wheelEnd + line ? wheelEnd + line : top;
         }
 
         /// <summary>In pixels. The same whether or not the mouse is charging, so it never changes size.</summary>

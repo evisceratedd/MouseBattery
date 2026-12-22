@@ -18,7 +18,7 @@ The panel and menu only open from the icon, right next to it.
 
 The icon follows your light or dark taskbar. If the mouse is asleep, the last known level stays, dimmed.
 
-While charging, a bolt appears beside the mouse and the green level keeps rising from the real charge to the top. It rests at the real charge in between, and the panel shows the exact number and an estimate of when it will be full. If you turn off **Animation effects** in Windows, the level stays still.
+While charging, a bolt appears beside the mouse and the green level rises as the mouse really charges. The panel shows the exact number and an estimate of when it will be full.
 
 ## Icon styles
 
@@ -45,13 +45,13 @@ The shapes are traced from top-down product photos. To add a mouse, add its outl
 
 A mouse that isn't covered shows as "No wireless mouse found". Mice that need a wire have no battery to show.
 
-The app only sends the "what is your battery level" question, and only to IDs on its list (`src/Brands.cs`). It never writes to anything else you have plugged in.
+The app only asks for the battery level (and, on Razer mice, the polling rate, for the time estimate), and only from IDs on its list (`src/Brands.cs`). It never writes to anything else you have plugged in.
 
 ## Good to know
 
 - It checks the battery every 2 minutes (every 10 seconds while charging), and right away when a device is plugged in or the PC wakes.
-- It stays out of the way: on the test PC it used about 1 second of processor time in 8 hours, and about 14 MB of memory of its own (Task Manager's figure). While the mouse charges, the icon animation uses less than 1% of one processor core.
-- The time estimate appears once the charge has dropped by 3%, and assumes you keep using the mouse at the same pace.
+- It stays out of the way: on the test PC it used about 1 second of processor time in 8 hours, and about 14 MB of memory of its own (Task Manager's figure).
+- Time left is in hours of use: time when the mouse or PC is idle or asleep doesn't count. It starts from a typical battery life (for newer Razer mice, adjusted to the polling rate) and moves to your own pace as the charge drops.
 - **Start with Windows** copies the exe to `%LOCALAPPDATA%\Programs\MouseBattery`, so you can delete the download.
 - It makes no network connections. Settings live in `HKCU\Software\MouseBattery`.
 - **Always show on taskbar** uses an undocumented Windows 11 setting. If it stops working, use Settings > Personalization > Taskbar > Other system tray icons.

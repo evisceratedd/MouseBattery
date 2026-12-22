@@ -15,26 +15,25 @@ namespace MouseBattery
         public int Percent;
         public bool Charging;
         public string Name;
-
-        /// <summary>The same reading drawn at another level, for the charging animation.</summary>
-        public Reading At(int percent) { return new Reading { State = State, Percent = percent, Charging = Charging, Name = Name }; }
+        public int Hz; // polling rate, 0 if unknown
     }
 
     /// <summary>Razer's 90-byte report, preceded by the HID report ID (always 0).</summary>
     static class RazerProtocol
     {
         public const int Length = 91;
-        public const byte Battery = 0x80, Charging = 0x84;
-        const byte PowerClass = 0x07;
+        public const byte Battery = 0x80, Charging = 0x84, PollingRate = 0xC0;
 
         public enum Reply { Busy, Ok, NoAnswer, Unsupported, NotOurs }
+
+        static byte ClassOf(byte command) { return (byte)(command == PollingRate ? 0 : 7); }
 
         public static byte[] Request(byte transaction, byte command)
         {
             var r = new byte[Length];
             r[2] = transaction;
-            r[6] = 2; // argument size
-            r[7] = PowerClass;
+            r[6] = (byte)(command == PollingRate ? 1 : 2); // argument size
+            r[7] = ClassOf(command);
             r[8] = command;
             r[89] = Checksum(r);
             return r;
@@ -51,7 +50,7 @@ namespace MouseBattery
         public static Reply Parse(byte[] r, byte transaction, byte command, out byte value)
         {
             value = 0;
-            if (r[2] != transaction || r[7] != PowerClass || r[8] != command) return Reply.NotOurs;
+            if (r[2] != transaction || r[7] != ClassOf(command) || r[8] != command) return Reply.NotOurs;
             switch (r[1])
             {
                 case 0:
@@ -64,6 +63,9 @@ namespace MouseBattery
                 default: return Reply.Unsupported;
             }
         }
+
+        /// <summary>1 means 8000 Hz, 8 means 1000 Hz, 64 means 125 Hz.</summary>
+        public static int ToHz(byte raw) { return raw == 0 || raw > 64 || (raw & (raw - 1)) != 0 ? 0 : 8000 / raw; }
 
         public static int ToPercent(byte raw) { return (int)Math.Round(raw * 100 / 255.0); }
     }
@@ -101,7 +103,7 @@ namespace MouseBattery
             bool allUnsupported = true;
             foreach (byte t in haveCached ? new[] { cached } : Transactions)
             {
-                byte raw, charging;
+                byte raw, charging, rate;
                 RazerProtocol.Reply reply = Query(h, t, RazerProtocol.Battery, out raw);
                 if (reply != RazerProtocol.Reply.Unsupported) allUnsupported = false;
                 if (reply != RazerProtocol.Reply.Ok) continue;
@@ -110,6 +112,7 @@ namespace MouseBattery
                 result.State = MouseState.Ok;
                 result.Percent = RazerProtocol.ToPercent(raw);
                 result.Charging = Query(h, t, RazerProtocol.Charging, out charging) == RazerProtocol.Reply.Ok && charging != 0;
+                if (!result.Charging && Query(h, t, RazerProtocol.PollingRate, out rate) == RazerProtocol.Reply.Ok) result.Hz = RazerProtocol.ToHz(rate);
                 return result;
             }
             return allUnsupported ? null : result; // null: a wired mouse with no battery
@@ -154,10 +157,18 @@ namespace MouseBattery
         [DllImport("user32.dll")] public static extern bool DestroyIcon(IntPtr h);
         [DllImport("user32.dll")] public static extern bool SetForegroundWindow(IntPtr h);
 
-        [DllImport("user32.dll")] static extern bool SystemParametersInfoW(int action, int parameter, out int value, int flags);
+        [StructLayout(LayoutKind.Sequential)] struct LastInput { public int Size; public uint Time; }
+        [DllImport("user32.dll")] static extern bool GetLastInputInfo(ref LastInput i);
 
-        /// <summary>Windows' own "Animation effects" setting.</summary>
-        public static bool Animations { get { int on; return !SystemParametersInfoW(0x1042, 0, out on, 0) || on != 0; } }
+        /// <summary>Time since the mouse or keyboard was last used.</summary>
+        public static TimeSpan IdleTime
+        {
+            get
+            {
+                var i = new LastInput { Size = 8 };
+                return GetLastInputInfo(ref i) ? TimeSpan.FromMilliseconds(unchecked((uint)Environment.TickCount - i.Time)) : TimeSpan.Zero;
+            }
+        }
 
         [DllImport("user32.dll")] static extern IntPtr GetForegroundWindow();
         [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr h, out uint process);
