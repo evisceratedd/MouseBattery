@@ -181,6 +181,14 @@ namespace MouseBattery
             Is(Shape.Pick("", "Logitech Wireless Mouse MX Master 3").Name, "Logitech MX Master 4/3S", "MX Master shape");
             Is(Shape.Pick("Razer Basilisk", "").Name, "Razer Basilisk V4/V3 Pro", "setting saved by an older version");
 
+            foreach (int size in new[] { 16, 20, 24, 32 })
+                foreach (Shape s in new System.Collections.Generic.List<Shape>(Shape.All) { null })
+                    using (var b = Label.Draw(new Theme(false), new Reading { Percent = 100, Charging = true }, s, false, new System.Drawing.Size((s == null ? 2 : 4) * size, 3 * size), size, false))
+                    {
+                        bool clear = true;
+                        for (int y = 0; y < b.Height; y++) clear &= b.GetPixel(0, y).A <= 1 && b.GetPixel(b.Width - 1, y).A <= 1;
+                        Is(clear, true, (s == null ? "nothing" : s.Name) + " with 100% fits at " + size + " px");
+                    }
             Brand();
 
             foreach (Shape s in Shape.All)

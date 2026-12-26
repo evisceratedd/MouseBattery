@@ -181,6 +181,20 @@ namespace MouseBattery
             return process == OwnProcess;
         }
 
+        [DllImport("user32.dll", SetLastError = true)]
+        static extern IntPtr CreateIconFromResourceEx(byte[] data, int size, bool icon, int version, int width, int height, int flags);
+
+        /// <summary>Bitmap.GetHicon would do, but it makes Windows draw everything see-through far too dark.</summary>
+        public static IntPtr ToIcon(System.Drawing.Bitmap b)
+        {
+            using (var m = new System.IO.MemoryStream())
+            {
+                b.Save(m, System.Drawing.Imaging.ImageFormat.Png);
+                IntPtr icon = CreateIconFromResourceEx(m.ToArray(), (int)m.Length, true, 0x30000, b.Width, b.Height, 0);
+                return icon != IntPtr.Zero ? icon : b.GetHicon();
+            }
+        }
+
         [StructLayout(LayoutKind.Sequential)] struct IconId { public int Size; public IntPtr Window; public uint Id; public Guid Guid; }
         [StructLayout(LayoutKind.Sequential)] struct Rect { public int Left, Top, Right, Bottom; }
         [DllImport("shell32.dll")] static extern int Shell_NotifyIconGetRect(ref IconId id, out Rect r);

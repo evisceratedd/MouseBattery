@@ -4,7 +4,7 @@ Your wireless mouse's battery level, on the Windows taskbar. One small exe, no i
 
 ![Icon states in dark and light mode](assets/icons.png)
 
-Left to right: full, 58%, low, charging at 12%, 58% and 100%, and asleep. The two larger ones are from the panel.
+Left to right: full, 58%, low, charging at 12%, 58% and 100%, asleep, and the percentage beside the mouse. The two larger ones are from the panel.
 
 ## Use it
 
@@ -22,7 +22,9 @@ While charging, a bolt appears beside the mouse and the green level rises as the
 
 ## Icon styles
 
-**Match my mouse** picks the shape from the connected mouse's name, or uses Classic if there isn't one for it. You can also choose any shape, or a plain percentage.
+**Match my mouse** picks the shape from the connected mouse's name, or uses Classic if there isn't one for it. You can also choose any shape.
+
+**Percentage beside mouse** shows the mouse in one solid colour with, say, 85% next to it, in the taskbar's own font. **Percentage only** shows just the number. Both need the icon to be on the taskbar, not behind the ^ arrow. Windows only allows square icons, so the app lays this over the space of its own icons.
 
 The shapes are traced from top-down product photos. To add a mouse, add its outline to `src/Shapes.cs` and run `build.ps1 -Preview` to see it.
 
@@ -72,7 +74,7 @@ Uses the C# compiler that ships with Windows, so there is nothing to install:
 powershell -ExecutionPolicy Bypass -File build.ps1 -Test
 ```
 
-`src/Razer.cs` and `src/Brands.cs` talk to the mouse, `src/Hid.cs` holds the USB and Bluetooth plumbing, `src/Logic.cs` holds the estimate and alert rules, `src/Drawing.cs` draws the icon, and `src/Digits.cs` the percentage.
+`src/Razer.cs` and `src/Brands.cs` talk to the mouse, `src/Hid.cs` holds the USB and Bluetooth plumbing, `src/Logic.cs` holds the estimate and alert rules, `src/Drawing.cs` draws the icon, `src/Label.cs` puts the percentage on the taskbar, and `src/Digits.cs` draws it where that isn't possible.
 
 ## License
 

@@ -91,13 +91,13 @@ namespace MouseBattery
 
         // ---- Always show on the taskbar (Windows 11 hides new icons behind the ^ arrow) ----
 
-        /// <summary>Null when Windows has no record of our icon (Windows 10, or not registered yet).</summary>
+        /// <summary>Whether any of our icons is shown. Null when Windows has no record of our icon (Windows 10, or not registered yet).</summary>
         public static bool? Pinned
         {
             get
             {
                 bool? result = null;
-                EachTrayEntry(false, delegate(RegistryKey k) { result = Convert.ToInt32(k.GetValue("IsPromoted", 0)) != 0; });
+                EachTrayEntry(false, delegate(RegistryKey k) { result = result == true || Convert.ToInt32(k.GetValue("IsPromoted", 0)) != 0; });
                 return result;
             }
             set

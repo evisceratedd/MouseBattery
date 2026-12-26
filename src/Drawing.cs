@@ -51,17 +51,30 @@ namespace MouseBattery
             return new Font(Windows11 ? (bold ? "Segoe UI Variable Text Semibold" : "Segoe UI Variable Text")
                 : (bold ? "Segoe UI Semibold" : "Segoe UI"), points);
         }
+
+        /// <summary>Looks like the taskbar's clock, which Windows draws a little bolder than we could with the same font.</summary>
+        public static Font TaskbarFont(float pixels)
+        {
+            return new Font(Windows11 ? "Segoe UI Variable Text Semibold" : "Segoe UI", pixels, FontStyle.Regular, GraphicsUnit.Pixel);
+        }
     }
 
     static class Glyph
     {
+        /// <summary>Keeps a place on the taskbar without showing anything.</summary>
+        public static IntPtr Blank()
+        {
+            int size = SystemInformation.SmallIconSize.Width;
+            using (var b = new Bitmap(size, size)) return Native.ToIcon(b);
+        }
+
         /// <summary>The caller owns the handle and must DestroyIcon it.</summary>
-        public static IntPtr TrayIcon(Theme theme, Reading r, int size, Shape shape, bool asNumber, bool low)
+        public static IntPtr TrayIcon(Theme theme, Reading r, int size, Shape shape, bool asNumber, bool low, bool solid = false)
         {
             if (!asNumber || r.Percent == 0)
-                using (Bitmap b = Mouse(shape, theme, r, size, low)) return b.GetHicon();
+                using (Bitmap b = Mouse(shape, theme, r, size, low, solid)) return Native.ToIcon(b);
             Color c = Color.FromArgb(r.State == MouseState.Ok ? 255 : (int)(255 * Dimmed), Level(theme, r, low));
-            using (Bitmap b = Digits.Draw(r.Percent, c, size)) return b.GetHicon();
+            using (Bitmap b = Digits.Draw(r.Percent, c, size)) return Native.ToIcon(b);
         }
 
         static Color Level(Theme t, Reading r, bool low)
@@ -71,15 +84,17 @@ namespace MouseBattery
 
         const int Super = 8; // drawn this many times larger, then averaged down for smooth, even edges
         const float Dimmed = 0.67f;
+        const float Empty = 0.3f; // the used-up part is a faint fill, so the whole mouse stands out from the taskbar
 
         /// <summary>
         /// The mouse, filled up to its battery level. The wheel is cut out of the filled part and drawn solid
         /// above it. While charging, the mouse keeps its size and a bolt goes beside it.
+        /// Solid is for when the percentage is shown next to it: one colour all over, close to the number.
         /// </summary>
-        public static Bitmap Mouse(Shape shape, Theme theme, Reading r, int size, bool low)
+        public static Bitmap Mouse(Shape shape, Theme theme, Reading r, int size, bool low, bool solid = false)
         {
             Color level = Level(theme, r, low), ink = r.Charging ? theme.Text : level;
-            return size < 40 ? Small(shape, r, size, level, ink) : Large(shape, r, size, level, ink);
+            return size < 40 ? Small(shape, r, size, level, solid ? level : ink, solid) : Large(shape, r, size, level, ink);
         }
 
         /// <summary>For the panel: smooth curves.</summary>
@@ -107,6 +122,7 @@ namespace MouseBattery
                     g.SetClip(body);
                     g.FillRectangle(brush, full);
                     g.SetClip(empty, CombineMode.Intersect);
+                    using (var faint = new SolidBrush(Fade(ink, Empty))) g.FillRectangle(faint, empty);
                     g.FillPath(inkBrush, wheel);
                     g.SetClip(body);
                     g.SetClip(full, CombineMode.Intersect);
@@ -121,11 +137,12 @@ namespace MouseBattery
         }
 
         /// <summary>For the tray and menu: whole pixels, because at this size smooth edges are just grey blur.</summary>
-        static Bitmap Small(Shape shape, Reading r, int size, Color level, Color ink)
+        static Bitmap Small(Shape shape, Reading r, int size, Color level, Color ink, bool solid)
         {
             float s = size / 16f, over = 0.5f * s; // stretched a little, or the rounded ends fade out and it looks short
             int line = Math.Max(1, (int)Math.Round(s)), w = MouseWidth(shape, size);
-            int left = r.Charging ? Math.Max(0, size * 3 / 4 - w) : (size - w) / 2; // room for the bolt
+            // Room for the bolt: on the right, or on the left if the percentage is on the right.
+            int left = solid ? size - w : r.Charging ? Math.Max(0, size * 3 / 4 - w) : (size - w) / 2;
             float unit = w / shape.Width;
             float opacity = r.State == MouseState.Ok ? 1 : Dimmed;
             float[,] body, bolt;
@@ -135,12 +152,12 @@ namespace MouseBattery
                 p.Transform(toPixels);
                 body = Coverage(p, size);
             }
-            using (GraphicsPath p = Bolt(size * Super)) bolt = Coverage(p, size);
+            using (GraphicsPath p = Bolt(size * Super, solid ? 0 : 13)) bolt = Coverage(p, size);
 
             // A true-to-size wheel would be a blur.
             int middle = left + (int)Math.Round((shape.Wheel.X + shape.Wheel.Width / 2) * unit), half = 1; // 2 pixels wide at every small size
             int wheelTop = (int)Math.Round(Math.Max(shape.Wheel.Y, 2.6f) * s) + line - 1, wheelEnd = wheelTop + (int)Math.Round(3 * s);
-            int top = FillTop(r.Percent, size, line, wheelEnd);
+            int top = solid ? 0 : FillTop(r.Percent, size, line, wheelEnd);
 
             var result = new Bitmap(size, size);
             for (int y = 0; y < size; y++)
@@ -160,6 +177,7 @@ namespace MouseBattery
                     bool tip = (!Solid(body, x - 1, y) || !Solid(body, x + 1, y)) && (!Solid(body, x, y - 1) || !Solid(body, x, y + 1));
                     if (edge) result.SetPixel(x, y, Fade(ink, (tip ? body[x, y] : 1) * opacity));
                     else if (wheel != filled) result.SetPixel(x, y, Fade(filled ? level : ink, opacity));
+                    else if (!wheel) result.SetPixel(x, y, Fade(ink, Empty * opacity));
                 }
             return result;
         }
@@ -202,12 +220,12 @@ namespace MouseBattery
             return size % 2 + 2 * (int)Math.Round((width * size / 16 - size % 2) / 2); // centres on whole pixels
         }
 
-        /// <summary>For the tray: the right-hand 3 of 16 units, built from whole pixels because slanted edges blur.</summary>
-        static GraphicsPath Bolt(float size)
+        /// <summary>For the tray: 3 of 16 units wide, built from whole pixels because slanted edges blur.</summary>
+        static GraphicsPath Bolt(float size, int x)
         {
             var p = new GraphicsPath(FillMode.Winding);
             int[] left = { 1, 1, 0, 0, 1, 1, 0 }, right = { 3, 2, 2, 3, 3, 2, 1 };
-            for (int i = 0; i < left.Length; i++) p.AddRectangle(new RectangleF(13 + left[i], 4 + i, right[i] - left[i], 1));
+            for (int i = 0; i < left.Length; i++) p.AddRectangle(new RectangleF(x + left[i], 4 + i, right[i] - left[i], 1));
             using (var m = new Matrix(size / 16, 0, 0, size / 16, 0, 0)) p.Transform(m);
             return p;
         }

@@ -57,7 +57,7 @@ namespace MouseBattery
                 Console.WriteLine("tooltip: " + ((NotifyIcon)Field(app, "tray")).Text);
                 ToolStripItemCollection style = Item(menu.Items, "Icon style").DropDownItems, low = Item(menu.Items, "Low battery alert").DropDownItems;
 
-                Item(style, "Percentage").PerformClick(); Is(Settings.GetInt("ShowNumber", -1), 1, "number icon");
+                Item(style, "Percentage only").PerformClick(); Is(Settings.GetInt("ShowNumber", -1), 1, "number icon");
                 foreach (Shape s in Shape.All)
                 {
                     Item(style, s.Name).PerformClick();
@@ -143,28 +143,37 @@ namespace MouseBattery
                 read(58, false);
                 // Every picture in the Icon style menu is what the taskbar shows once it is picked.
                 MethodInfo open = typeof(ToolStripDropDownItem).GetMethod("OnDropDownShow", BindingFlags.NonPublic | BindingFlags.Instance);
+                var second = (NotifyIcon)Field(app, "second");
+                Is(second.Visible, false, "one icon normally");
+                foreach (int both in new[] { 0, 1 })
                 foreach (var state in new[] { new Reading { Percent = 58 }, new Reading { Percent = 5 }, new Reading { Percent = 58, Charging = true } })
                 {
+                    if (second.Visible != (both == 1)) Item(style, "Percentage beside mouse").PerformClick();
                     read(state.Percent, state.Charging);
                     open.Invoke(Item(menu.Items, "Icon style"), new object[] { EventArgs.Empty });
                     bool same = true;
                     foreach (Shape s in Shape.All)
                     {
                         Item(style, s.Name).PerformClick();
-                        using (Bitmap b = ((NotifyIcon)Field(app, "tray")).Icon.ToBitmap())
+                        using (Bitmap b = ((NotifyIcon)Field(app, (bool)Field(app, "secondIsLeft") && both == 1 ? "second" : "tray")).Icon.ToBitmap())
                         {
                             var m = (Bitmap)Item(style, s.Name).Image;
                             same &= m.Size == b.Size;
                             for (int y = 0; same && y < b.Height; y++)
                                 for (int x = 0; x < b.Width; x++)
                                 {
-                                    Color p = m.GetPixel(x, y), q = b.GetPixel(x, y); // Windows keeps icon colours multiplied by their opacity
-                                    same &= p.A == q.A && Math.Abs(p.R * p.A / 255 - q.R) <= 1 && Math.Abs(p.G * p.A / 255 - q.G) <= 1 && Math.Abs(p.B * p.A / 255 - q.B) <= 1;
+                                    Color p = m.GetPixel(x, y), q = b.GetPixel(x, y);
+                                    same &= p.A == q.A && (p.A == 0 || p == q);
                                 }
                         }
                     }
-                    Is(same, true, "menu pictures match the taskbar at " + state.Percent + "%" + (state.Charging ? " charging" : ""));
+                    Is(same, true, "menu pictures match the taskbar at " + state.Percent + "%" + (state.Charging ? " charging" : "") + (both == 1 ? " beside the percentage" : ""));
                 }
+                Is(second.Visible && Settings.GetInt("ShowNumber", -1) == 2, true, "choosing a mouse keeps the percentage beside it");
+                for (clock.Restart(); clock.ElapsedMilliseconds < 2500; System.Threading.Thread.Sleep(10)) Application.DoEvents();
+                read(100, false); Is(second.Visible, true, "both icons at 100%");
+                Item(style, "Percentage beside mouse").PerformClick();
+                Is(!second.Visible && Settings.GetInt("ShowNumber", -1) == 0, true, "percentage off again");
                 Item(style, "Match my mouse").PerformClick();
                 if (args.Length > 0) Save(Item(menu.Items, "Icon style").DropDown, args[0] + "\\styles.png");
                 read(58, false);

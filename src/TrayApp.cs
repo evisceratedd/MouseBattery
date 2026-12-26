@@ -13,7 +13,14 @@ namespace MouseBattery
     {
         const int PollMs = 2 * 60 * 1000, ChargingPollMs = 10 * 1000; // charging can end without a device change
 
-        readonly NotifyIcon tray = new NotifyIcon();
+        const int MouseOnly = 0, NumberOnly = 1, Both = 2;
+
+        // A taskbar icon is too small for a mouse and a readable number, so showing both takes the space of two.
+        // The label draws over them; where it can't (behind the ^ arrow, or dragged apart), they show the two parts.
+        // Windows numbers the icons in this order and remembers each one's place.
+        readonly NotifyIcon tray = new NotifyIcon(), second = new NotifyIcon();
+        readonly Label label = new Label();
+        readonly Timer track = new Timer { Interval = 1000 }; // Windows doesn't say when icons move
         readonly MouseReader reader = new MouseReader();
         readonly Estimator estimator = new Estimator();
         readonly AlertGate alerts = new AlertGate();
@@ -28,13 +35,15 @@ namespace MouseBattery
         Theme theme = Theme.Current();
         Reading last = new Reading { State = MouseState.NotFound };
         DateTime updated, opened, saved;
-        bool wasInFront;
-        IntPtr iconHandle;
+        bool wasInFront, secondIsLeft, labelled, pinned;
+        Rectangle slot;
+        IntPtr iconHandle, secondHandle;
+        int arranging; // checks still to come after the second icon appears
         int rechecks; // readings still to come after a cable or device change
         bool reading, readAgain;
         int lowAt = Settings.GetInt("LowAlert", 20);
         bool chargedAlert = Settings.GetInt("ChargedAlert", 1) != 0;
-        bool showNumber = Settings.GetInt("ShowNumber", 0) != 0;
+        int show = Settings.GetInt("ShowNumber", MouseOnly);
         string shapeName = Settings.Get("Shape") as string ?? "";
 
         public TrayApp()
@@ -48,15 +57,31 @@ namespace MouseBattery
             flyout.DevicesChanged += Recheck;
 
             BuildMenu();
-            tray.MouseClick += delegate(object o, MouseEventArgs e)
+            foreach (NotifyIcon icon in new[] { tray, second })
             {
-                if (e.Button == MouseButtons.Left) OpenFlyout();
-                if (e.Button == MouseButtons.Right) OpenMenu();
+                NotifyIcon clicked = icon;
+                icon.MouseClick += delegate(object o, MouseEventArgs e)
+                {
+                    if (e.Button == MouseButtons.Left) OpenFlyout(clicked);
+                    if (e.Button == MouseButtons.Right) OpenMenu(clicked);
+                };
+                icon.MouseMove += delegate { Arrange(); }; // the user may have just dragged one past the other
+            }
+            label.Clicked += delegate(MouseButtons button)
+            {
+                if (button == MouseButtons.Left) OpenFlyout(tray); else OpenMenu(tray);
             };
+            track.Tick += delegate { PlaceLabel(); };
             poll.Tick += delegate { Refresh(); };
             settle.Tick += delegate { rechecks--; settle.Interval = 2500; settle.Enabled = rechecks > 0; Refresh(); };
             watch.Tick += delegate { ClosePopupsIfLeft(); };
-            pin.Tick += delegate { pin.Stop(); PinOnFirstRun(); };
+            pin.Tick += delegate
+            {
+                PinOnFirstRun();
+                if (arranging > 0) PinSecondOnce();
+                Arrange();
+                pin.Enabled = --arranging > 0;
+            };
             SystemEvents.UserPreferenceChanged += OnPreferenceChanged;
             SystemEvents.PowerModeChanged += OnPowerChanged;
 
@@ -72,11 +97,11 @@ namespace MouseBattery
             flyout.BeginInvoke((Action)ExitThread);
         }
 
-        void OpenFlyout()
+        void OpenFlyout(NotifyIcon clicked)
         {
             if (DateTime.UtcNow - updated > TimeSpan.FromSeconds(20)) Refresh();
             menu.Close();
-            flyout.Toggle(IconBounds());
+            flyout.Toggle(labelled ? label.Bounds : IconBounds(clicked));
             Watch();
         }
 
@@ -97,10 +122,10 @@ namespace MouseBattery
             flyout.Hide();
         }
 
-        void OpenMenu()
+        void OpenMenu(NotifyIcon clicked)
         {
             flyout.Hide();
-            Rectangle icon = IconBounds();
+            Rectangle icon = labelled ? label.Bounds : IconBounds(clicked);
             bool above = icon.Top > Screen.FromRectangle(icon).Bounds.Top + Screen.FromRectangle(icon).Bounds.Height / 2;
             menu.Show(new Point(icon.Left + icon.Width / 2, above ? icon.Top : icon.Bottom),
                 above ? ToolStripDropDownDirection.AboveRight : ToolStripDropDownDirection.BelowRight);
@@ -109,14 +134,20 @@ namespace MouseBattery
         }
 
         /// <summary>Where our icon is, so the panel and menu always open there and never at the cursor.</summary>
-        Rectangle IconBounds()
+        static Rectangle IconBounds(NotifyIcon icon)
         {
-            const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
-            FieldInfo window = typeof(NotifyIcon).GetField("window", hidden), id = typeof(NotifyIcon).GetField("id", hidden);
             Rectangle r;
-            if (window != null && id != null && Native.TrayIconBounds(((NativeWindow)window.GetValue(tray)).Handle, Convert.ToUInt32(id.GetValue(tray)), out r)) return r;
+            if (TryBounds(icon, out r)) return r;
             Rectangle a = Screen.PrimaryScreen.WorkingArea;
             return new Rectangle(a.Right - 1, a.Bottom, 1, 1);
+        }
+
+        static bool TryBounds(NotifyIcon icon, out Rectangle r)
+        {
+            r = Rectangle.Empty;
+            const BindingFlags hidden = BindingFlags.NonPublic | BindingFlags.Instance;
+            FieldInfo window = typeof(NotifyIcon).GetField("window", hidden), id = typeof(NotifyIcon).GetField("id", hidden);
+            return window != null && id != null && Native.TrayIconBounds(((NativeWindow)window.GetValue(icon)).Handle, Convert.ToUInt32(id.GetValue(icon)), out r);
         }
 
         // ---- Reading ----
@@ -167,12 +198,60 @@ namespace MouseBattery
             Render();
         }
 
-        void DrawIcon(bool low)
+        /// <summary>Until there is a level to show, "both" is just the mouse.</summary>
+        bool ShowsBoth { get { return show == Both && last.Percent > 0; } }
+
+        void DrawIcons(bool low)
         {
-            IntPtr h = Glyph.TrayIcon(theme, last, SystemInformation.SmallIconSize.Width, Shape.Pick(shapeName, last.Name), showNumber, low);
-            tray.Icon = Icon.FromHandle(h);
-            if (iconHandle != IntPtr.Zero) Native.DestroyIcon(iconHandle);
-            iconHandle = h;
+            bool both = ShowsBoth;
+            DrawIcon(tray, ref iconHandle, both ? secondIsLeft : show == NumberOnly, low);
+            if (both) DrawIcon(second, ref secondHandle, !secondIsLeft, low);
+            if (second.Visible == both) return;
+            second.Visible = both;
+            if (!both) return;
+            arranging = 3;
+            pin.Start();
+        }
+
+        void DrawIcon(NotifyIcon icon, ref IntPtr handle, bool number, bool low)
+        {
+            IntPtr h = labelled ? Glyph.Blank() : Glyph.TrayIcon(theme, last, SystemInformation.SmallIconSize.Width, Shape.Pick(shapeName, last.Name), number, low, ShowsBoth);
+            icon.Icon = Icon.FromHandle(h);
+            if (handle != IntPtr.Zero) Native.DestroyIcon(handle);
+            handle = h;
+        }
+
+        /// <summary>Windows and the user decide where the icons go; whichever is on the left shows the mouse.</summary>
+        void Arrange()
+        {
+            Rectangle a, b;
+            if (!second.Visible || !TryBounds(tray, out a) || !TryBounds(second, out b) || a.Left == b.Left || b.Left < a.Left == secondIsLeft) return;
+            secondIsLeft = !secondIsLeft;
+            DrawIcons(IsLow);
+        }
+
+        void PlaceLabel()
+        {
+            Rectangle r;
+            bool on = TrySlot(out r);
+            if (on && (r != slot || !labelled)) { slot = r; pinned = Settings.Pinned != false; }
+            on = on && pinned && label.Place(r); // a hidden icon's place is the ^ arrow, which must stay clear
+            if (!on) label.Remove();
+            if (on == labelled) return;
+            labelled = on;
+            DrawIcons(IsLow);
+        }
+
+        /// <summary>The space our icons keep free, if it is in one piece.</summary>
+        bool TrySlot(out Rectangle r)
+        {
+            r = Rectangle.Empty;
+            if (show == MouseOnly || last.Percent == 0 || !TryBounds(tray, out r)) return false;
+            if (show == NumberOnly) return true;
+            Rectangle b;
+            if (!second.Visible || !TryBounds(second, out b) || b.Size != r.Size || b.Top != r.Top || Math.Abs(b.Left - r.Left) != r.Width) return false;
+            r = Rectangle.Union(r, b);
+            return true;
         }
 
         bool IsLow { get { return last.Percent > 0 && !last.Charging && last.Percent <= (lowAt > 0 ? lowAt : 10); } }
@@ -180,7 +259,8 @@ namespace MouseBattery
         void Render()
         {
             bool low = IsLow;
-            DrawIcon(low);
+            DrawIcons(low);
+            Arrange();
             poll.Interval = last.Charging && last.State == MouseState.Ok ? ChargingPollMs : PollMs;
 
             string left = last.State == MouseState.Ok ? estimator.Describe(last) : null;
@@ -196,7 +276,11 @@ namespace MouseBattery
             if (last.Percent > 0) tip += ": " + last.Percent + "%";
             if (last.Name != null && last.State != MouseState.Ok || last.Charging) tip += " (" + flyout.Status.ToLowerInvariant() + ")";
             if (left != null) tip += "\n" + left;
-            tray.Text = tip.Length > 63 ? tip.Substring(0, 62) + "…" : tip;
+            tray.Text = second.Text = tip.Length > 63 ? tip.Substring(0, 62) + "…" : tip;
+
+            label.Set(theme, last, show == Both ? flyout.Shape : null, low, tip);
+            PlaceLabel();
+            track.Enabled = show != MouseOnly;
         }
 
         void LoadHistory()
@@ -244,6 +328,14 @@ namespace MouseBattery
             Settings.Set("PinnedOnce", 1);
         }
 
+        /// <summary>The second icon starts out where the first is, instead of behind the ^ arrow.</summary>
+        void PinSecondOnce()
+        {
+            if (Settings.GetInt("SecondPinnedOnce", 0) != 0 || Settings.Pinned != true) return;
+            Settings.Pinned = true;
+            Settings.Set("SecondPinnedOnce", 1);
+        }
+
         // ---- Menu ----
 
         void BuildMenu()
@@ -255,7 +347,8 @@ namespace MouseBattery
             style.DropDownItems.Add(new ToolStripSeparator());
             foreach (Shape shape in Shape.All) AddShape(style, shape.Name, shape.Name);
             style.DropDownItems.Add(new ToolStripSeparator());
-            AddChoice(style, "Percentage", delegate { return showNumber; }, delegate { SetStyle(shapeName, true); });
+            AddChoice(style, "Percentage beside mouse", delegate { return show == Both; }, delegate { SetStyle(shapeName, show == Both ? MouseOnly : Both); });
+            AddChoice(style, "Percentage only", delegate { return show == NumberOnly; }, delegate { SetStyle(shapeName, NumberOnly); });
             ((ToolStripDropDownMenu)style.DropDown).ShowImageMargin = true;
 
             var low = new ToolStripMenuItem("Low battery alert");
@@ -310,11 +403,11 @@ namespace MouseBattery
 
         void AddShape(ToolStripMenuItem parent, string text, string name)
         {
-            ToolStripMenuItem item = AddChoice(parent, text, delegate { return !showNumber && shapeName == name; }, delegate { SetStyle(name, false); });
+            ToolStripMenuItem item = AddChoice(parent, text, delegate { return show != NumberOnly && shapeName == name; }, delegate { SetStyle(name, show == Both ? Both : MouseOnly); });
             parent.DropDownOpening += delegate
             {
                 Image old = item.Image; // redrawn each time: exactly what the taskbar would show right now
-                item.Image = Glyph.Mouse(Shape.Pick(name, last.Name), theme, last, SystemInformation.SmallIconSize.Width, IsLow);
+                item.Image = Glyph.Mouse(Shape.Pick(name, last.Name), theme, last, SystemInformation.SmallIconSize.Width, IsLow, ShowsBoth);
                 if (old != null) old.Dispose();
             };
         }
@@ -343,12 +436,12 @@ namespace MouseBattery
             d.HandleCreated += delegate { Native.RoundCorners(d.Handle, false); Native.HideFromTaskbar(d.Handle); };
         }
 
-        void SetStyle(string shape, bool number)
+        void SetStyle(string shape, int what)
         {
             shapeName = shape;
-            showNumber = number;
+            show = what;
             Settings.Set("Shape", shape);
-            Settings.Set("ShowNumber", number ? 1 : 0);
+            Settings.Set("ShowNumber", what);
             Render();
         }
 
@@ -356,10 +449,14 @@ namespace MouseBattery
         {
             SystemEvents.UserPreferenceChanged -= OnPreferenceChanged;
             SystemEvents.PowerModeChanged -= OnPowerChanged;
-            tray.Visible = false; // otherwise a ghost icon lingers
+            track.Stop();
+            label.Dispose();
+            tray.Visible = second.Visible = false; // otherwise a ghost icon lingers
             tray.Dispose();
+            second.Dispose();
             menu.Dispose();
             if (iconHandle != IntPtr.Zero) Native.DestroyIcon(iconHandle);
+            if (secondHandle != IntPtr.Zero) Native.DestroyIcon(secondHandle);
             base.ExitThreadCore();
         }
     }

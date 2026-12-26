@@ -16,7 +16,7 @@ namespace MouseBattery
             var states = new[] { R(MouseState.Ok, 100, false), R(MouseState.Ok, 58, false), R(MouseState.Ok, 12, false),
                 R(MouseState.Ok, 12, true), R(MouseState.Ok, 58, true), R(MouseState.Ok, 100, true), R(MouseState.Asleep, 58, false) };
             const int row = 76;
-            using (var sheet = new Bitmap(1060, 2 * row * Shape.All.Length))
+            using (var sheet = new Bitmap(1200, 2 * row * Shape.All.Length))
             using (Graphics g = Graphics.FromImage(sheet))
             {
                 g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
@@ -33,13 +33,15 @@ namespace MouseBattery
                         for (int k = 0; k < states.Length; k++)
                             using (Icon ic = Icon.FromHandle(Glyph.TrayIcon(theme, states[k], 16, Shape.All[i], false, states[k].Percent <= 20)))
                             using (Bitmap bm = ic.ToBitmap()) g.DrawImage(bm, 6 + k * 70, y, 64, 64);
+                        using (Bitmap bm = Label.Draw(theme, states[1], Shape.All[i], false, new Size(64, 24), 16, false)) // percentage beside mouse
+                            g.DrawImage(bm, 476, y + 4, 160, 60);
                         for (int k = 0; k < 2; k++)
                             using (Bitmap bm = Glyph.Mouse(Shape.All[i], theme, states[k == 0 ? 1 : 4], 72, false)) 
                             {
-                                g.DrawImage(bm, 506 + k * 66, y - 4, 72, 72);
-                                if (k == 1) Glyph.DrawBolt(g, theme.Charge, 641, y + 16, 33);
+                                g.DrawImage(bm, 646 + k * 66, y - 4, 72, 72);
+                                if (k == 1) Glyph.DrawBolt(g, theme.Charge, 781, y + 16, 33);
                             }
-                        using (var f = new Font("Segoe UI", 13)) using (var b = new SolidBrush(theme.Text)) g.DrawString(Shape.All[i].Name, f, b, 670, y + 18);
+                        using (var f = new Font("Segoe UI", 13)) using (var b = new SolidBrush(theme.Text)) g.DrawString(Shape.All[i].Name, f, b, 810, y + 18);
                     }
                 }
                 sheet.Save(Path.Combine(dir, "icons.png"), ImageFormat.Png);
